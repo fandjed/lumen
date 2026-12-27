@@ -3,7 +3,7 @@
   if (window.__lumenTest) return;
   window.__lumenTest = true;
   var START = 'https://example.com/';
-  var VERSION = 'v1.7.1';
+  var VERSION = 'v1.8';
   var isTop = window.top === window;
   var KEY = { L: 37, U: 38, R: 39, D: 40, OK: 13, BACK: 10009, PLAY: 10252, PLAY2: 415, PAUSE: 19, FF: 417, RW: 412, ZERO: 48 };
   var blocked = 0;
@@ -524,7 +524,7 @@
     if (ring) ring.style.display = 'none';
     toast('Mauszeiger an · OK = klicken · OK lange = aus');
   }
-  function mouseOff() { if (mouse) mouse.remove(); mouse = null; if (ring) ring.style.display = 'block'; toast('Mauszeiger aus'); }
+  function mouseOff() { mouseHoldStop(); if (mouse) mouse.remove(); mouse = null; if (ring) ring.style.display = 'block'; toast('Mauszeiger aus'); }
   function placeMouse() { mouse.style.left = mx + 'px'; mouse.style.top = my + 'px'; }
   function moveMouse(k) {
     var now = Date.now(); mStep = now - mLastKey < 250 ? Math.min(mStep * 1.25, 60) : 12; mLastKey = now;
@@ -532,11 +532,33 @@
     if (my < 20) { scrollBy(0, -mStep * 2); my = 20; } if (my > innerHeight - 20) { scrollBy(0, mStep * 2); my = innerHeight - 20; }
     mx = Math.max(0, Math.min(innerWidth - 4, mx)); placeMouse();
   }
+  /* Zeiger laeuft, solange die Pfeiltaste unten ist (eigener Takt, unabhaengig von Tastenwiederholungen des Fernsehers) */
+  var mHeld = 0, mHeldSince = 0, mTimer = null;
+  function mouseHoldStart(k) {
+    if (mHeld === k && mTimer) return;
+    mouseHoldStop(); mHeld = k; mHeldSince = Date.now();
+    mouseStep(k, 12);
+    mTimer = setInterval(function () {
+      if (!mouse || Date.now() - mHeldSince > 60000) { mouseHoldStop(); return; }
+      var held = Date.now() - mHeldSince;
+      mouseStep(mHeld, held < 250 ? 0 : Math.min(8 + held / 40, 45));
+    }, 33);
+  }
+  function mouseHoldStop() { clearInterval(mTimer); mTimer = null; mHeld = 0; }
+  function mouseStep(k, st) {
+    if (!st || !mouse) return;
+    if (k === KEY.L) mx -= st; if (k === KEY.R) mx += st; if (k === KEY.U) my -= st; if (k === KEY.D) my += st;
+    if (my < 20) { scrollBy(0, -st * 1.5); my = 20; } if (my > innerHeight - 20) { scrollBy(0, st * 1.5); my = innerHeight - 20; }
+    mx = Math.max(0, Math.min(innerWidth - 4, mx)); placeMouse();
+  }
+  document.addEventListener('keyup', function (e) { if (mHeld && e.keyCode === mHeld) mouseHoldStop(); }, true);
+  window.addEventListener('blur', mouseHoldStop);
+  document.addEventListener('visibilitychange', mouseHoldStop);
   function mouseClick() {
     var el = document.elementFromPoint(mx, my);
     while (el && el.shadowRoot) { var inner = el.shadowRoot.elementFromPoint(mx, my); if (!inner || inner === el) break; el = inner; }
     if (!el) return;
-    var mv = videoFor(el); if (mv && (el.tagName === 'VIDEO' || !el.closest('a[href]'))) { if (mv.paused) { playPause(mv); if (!full) toggleFull(mv); } else toggleFull(mv); return; }
+    var mv = videoFor(el); if (mv && (el.tagName === 'VIDEO' || !el.closest('a[href]'))) { unmute(mv); if (mv.paused) { playPause(mv); if (!full) toggleFull(mv); } else toggleFull(mv); return; }
     if (el.tagName === 'IFRAME') { openFrame(el); return; }
     var target = el.closest ? (el.closest('a[href],button,[role="button"],label,input') || el) : el;
     if (target.tagName === 'INPUT') { try { target.focus(); } catch (e) {} return; }
@@ -749,8 +771,26 @@
     }
     return null;
   }
+  /* Ton einschalten: ein Tastendruck der Fernbedienung zaehlt fuer den Browser als echte Bedienung */
+  function unmute(v) {
+    if (!v) return;
+    var was = v.muted || v.volume < 0.05;
+    try { v.muted = false; v.removeAttribute('muted'); if (v.volume < 0.05) v.volume = 1; } catch (e) {}
+    if (was) toast('🔊 Ton an');
+    /* manche Player stellen gleich wieder stumm: dann ihren eigenen Lautsprecher-Knopf druecken */
+    setTimeout(function () {
+      if (!v.muted && v.volume >= 0.05) return;
+      var box = playerBox(v), b = null;
+      for (var up = 0; up < 3 && box && !b; up++) {
+        b = box.querySelector('[class*="mute" i],[aria-label*="mute" i],[title*="mute" i],[aria-label*="ton" i],[class*="volume" i] button,[class*="volume" i]');
+        box = box.parentElement;
+      }
+      if (b) { try { clickEl(b); } catch (e2) {} }
+      setTimeout(function () { try { if (v.muted) { v.muted = false; } } catch (e3) {} if (v.muted) toast('🔇 Seite lässt den Ton aus'); }, 400);
+    }, 700);
+  }
   function playPause(v) {
-    if (v.paused) { var p = v.play(); if (p && p.catch) p.catch(function (e) { toast('Abspielen blockiert: ' + e.name); }); toast('▶'); }
+    if (v.paused) { var p = v.play(); if (p && p.catch) p.catch(function (e) { toast('Abspielen blockiert: ' + e.name); }); toast('▶'); unmute(v); }
     else { v.pause(); toast('❚❚'); }
     osdShow();
   }
@@ -812,7 +852,7 @@
   document.addEventListener('keyup', function (e) { if (e.keyCode === KEY.BACK) backDown = 0; }, true);
   document.addEventListener('keydown', function (e) {
     var k = e.keyCode, v = activeVideo(), t = e.target && e.target.tagName;
-    if (mouse && (k === KEY.L || k === KEY.R || k === KEY.U || k === KEY.D)) { e.preventDefault(); e.stopPropagation(); moveMouse(k); return; }
+    if (mouse && (k === KEY.L || k === KEY.R || k === KEY.U || k === KEY.D)) { e.preventDefault(); e.stopPropagation(); mouseHoldStart(k); return; }
     if (mouse && k === KEY.BACK) { e.preventDefault(); e.stopImmediatePropagation(); mouseOff(); return; }
     if (k === KEY.ZERO && t !== 'INPUT') { e.preventDefault(); goStart(); return; }
     if ((t === 'INPUT' || t === 'TEXTAREA') && (k === KEY.L || k === KEY.R)) return;
@@ -839,7 +879,7 @@
     {
       var vv = videoFor(cur);
       if (vv && !(cur.tagName === 'A' && cur.href && !vv.contains(cur) && cur.getBoundingClientRect().width < 400)) {
-        if (vv.paused) playPause(vv); if (!full) toggleFull(vv);
+        if (vv.paused) playPause(vv); else unmute(vv); if (!full) toggleFull(vv);
       }
       else if (cur.tagName === 'INPUT' || cur.tagName === 'TEXTAREA') { try { cur.focus(); } catch (e4) {} }
       else if (cur.tagName === 'IFRAME') { openFrame(cur); }
